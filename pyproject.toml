@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manim-chess"
+version = "0.1.0"
+description = "Multi-surface chess visualisation for manimgl"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+# The package source lives in manim-chess/manim_chess/ relative to this file.
+[tool.setuptools.packages.find]
+where   = ["manim-chess"]
+include = ["manim_chess*"]
