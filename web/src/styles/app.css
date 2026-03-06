@@ -1,0 +1,494 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+  background: #000;
+  color: #fff;
+}
+
+/* --- layout ------------------------------------------------------- */
+
+.app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  grid-template-columns: 1fr 200px;
+  grid-template-areas:
+    "topbar topbar"
+    "board  sidebar";
+  width: 100%;
+  height: 100%;
+}
+
+.topbar {
+  grid-area: topbar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: #1a1a1a;
+  border-bottom: 1px solid #333;
+  gap: 16px;
+}
+
+.board-area {
+  grid-area: board;
+  position: relative;
+  overflow: hidden;
+}
+
+.board-area > * {
+  position: absolute;
+  inset: 0;
+}
+
+.board2d-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+}
+
+.sidebar {
+  grid-area: sidebar;
+  background: #1a1a1a;
+  border-left: 1px solid #333;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+/* --- HUD ---------------------------------------------------------- */
+
+.hud {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 14px;
+}
+
+.hud-board {
+  color: #888;
+}
+
+.hud-status {
+  font-weight: 600;
+}
+
+.hud-plies {
+  color: #888;
+  font-size: 12px;
+}
+
+/* --- toolbar ------------------------------------------------------ */
+
+.toolbar {
+  display: flex;
+  gap: 6px;
+}
+
+.toolbar button,
+.toolbar select {
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.toolbar button:hover {
+  background: #3a3a3a;
+}
+
+.toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Setup toggle active state — same manim BLUE as the view toggle
+   so "blue means the mode is on" holds across the whole topbar. */
+.toolbar button.active {
+  background: #58c4dd;
+  color: #000;
+  border-color: #58c4dd;
+}
+
+.toolbar .size-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: #888;
+}
+
+.toolbar .size-picker input {
+  width: 3.5em;
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  padding: 4px 4px 4px 8px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.toolbar .size-picker input:disabled {
+  opacity: 0.4;
+}
+
+/* --- view toggle -------------------------------------------------- */
+
+.view-toggle {
+  display: flex;
+  border: 1px solid #444;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.view-toggle button {
+  background: #2a2a2a;
+  color: #fff;
+  border: none;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.view-toggle button.active {
+  background: #58c4dd; /* manim BLUE */
+  color: #000;
+}
+
+/* --- move log ----------------------------------------------------- */
+
+.movelog-header {
+  font-size: 12px;
+  font-weight: 600;
+  color: #888;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.movelog-body {
+  font-size: 12px;
+}
+
+.movelog-row {
+  display: grid;
+  grid-template-columns: 28px 1fr 1fr;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.movelog-num {
+  color: #666;
+  text-align: right;
+}
+
+.movelog-empty {
+  color: #555;
+  font-style: italic;
+}
+
+/* --- camera overlay ----------------------------------------------- */
+
+/* Root fills .board-area (gets `inset: 0` from `.board-area > *`).
+   pointer-events:none so the empty part doesn't eat tile clicks. */
+.cam-overlay {
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 12px;
+}
+
+.cam-panel {
+  pointer-events: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px;
+  background: rgba(26, 26, 26, 0.85);
+  border: 1px solid #444;
+  border-radius: 6px;
+  /* Without this the browser treats a slow button tap as a page-scroll
+     gesture on mobile, same problem the Canvas has. */
+  touch-action: none;
+}
+
+/* 3×3 grid, arrows on the cardinal points, home in the centre. */
+.cam-compass {
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  grid-template-rows: repeat(3, 28px);
+  gap: 2px;
+}
+.cam-up    { grid-column: 2; grid-row: 1; }
+.cam-left  { grid-column: 1; grid-row: 2; }
+.cam-home  { grid-column: 2; grid-row: 2; }
+.cam-right { grid-column: 3; grid-row: 2; }
+.cam-down  { grid-column: 2; grid-row: 3; }
+
+.cam-zoom {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cam-zoom .cam-btn {
+  width: 28px;
+  height: 43px; /* two of these + gap = compass height */
+}
+
+.cam-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cam-btn:hover {
+  background: #3a3a3a;
+}
+.cam-btn:active {
+  background: #4a4a4a;
+}
+.cam-home {
+  color: #58c4dd; /* same manim BLUE as the view toggle */
+}
+
+/* --- position editor ---------------------------------------------- */
+
+.hud-setup {
+  color: #58c4dd;
+}
+
+/* Root fills .board-area via the `> *` inset rule.  Same trick as
+   .cam-overlay: pointer-events off at the root, on at the panel. */
+.ed-overlay {
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 12px;
+}
+
+.ed-panel {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  background: rgba(26, 26, 26, 0.9);
+  border: 1px solid #444;
+  border-radius: 6px;
+  touch-action: none;
+}
+
+/* Column count is set inline from pieceDefs.size (fairy-piece-proof);
+   only the row template lives here. */
+.ed-brushes {
+  display: grid;
+  grid-template-rows: repeat(2, 32px);
+  gap: 2px;
+}
+
+.ed-brush {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: #2a2a2a;
+  color: #eee;
+  border: 1px solid #444;
+  border-radius: 4px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ed-brush:hover {
+  background: #3a3a3a;
+}
+.ed-brush.active {
+  background: #58c4dd;
+  color: #000;
+  border-color: #58c4dd;
+}
+
+.ed-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ed-btn {
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ed-btn:hover {
+  background: #3a3a3a;
+}
+.ed-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ed-label {
+  font-size: 11px;
+  color: #888;
+  margin-left: 4px;
+}
+
+/* Segmented control — mirrors .view-toggle so the active-blue idiom
+   carries across every mode switch in the app. */
+.ed-turn {
+  display: flex;
+  border: 1px solid #444;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-left: auto;
+}
+.ed-turn button {
+  background: #2a2a2a;
+  color: #fff;
+  border: none;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ed-turn button.active {
+  background: #58c4dd;
+  color: #000;
+}
+
+.ed-save {
+  display: flex;
+  gap: 4px;
+}
+.ed-save input,
+.ed-save select {
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+}
+.ed-save input {
+  flex: 1;
+  min-width: 0;
+}
+.ed-save input:focus,
+.ed-save select:focus {
+  outline: none;
+  border-color: #58c4dd;
+}
+
+/* --- preset library ----------------------------------------------- */
+
+.preset-lib {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #333;
+}
+
+.preset-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.preset-info {
+  min-width: 0; /* let the ellipsis actually fire in a grid track */
+}
+
+.preset-name {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preset-board {
+  font-size: 10px;
+  color: #666;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preset-btn {
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.preset-btn:hover {
+  background: #3a3a3a;
+}
+.preset-del {
+  color: #888;
+  padding: 2px 5px;
+}
+.preset-del:hover {
+  color: #e74c3c;
+  border-color: #e74c3c;
+}
+
+/* --- mobile ------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .app {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas:
+      "topbar"
+      "board"
+      "sidebar";
+  }
+  .sidebar {
+    border-left: none;
+    border-top: 1px solid #333;
+    max-height: 120px;
+  }
+  .topbar {
+    flex-wrap: wrap;
+  }
+}

@@ -1,0 +1,32 @@
+# Host's node_modules contains darwin-native binaries (esbuild, etc) —
+# darwin-x64 on Intel Macs, darwin-arm64 on Apple Silicon.  Either way
+# they won't run in an alpine-linux container.  Must be excluded.
+node_modules
+
+# Build output — prod stage rebuilds this.  If it leaks in, you get
+# stale-asset bugs that only reproduce in the image.
+dist
+
+# Incremental tsc cache.  Host's cache keyed to host's tsc state; useless
+# inside the container and invalidates the COPY layer on every typecheck.
+*.tsbuildinfo
+
+# Repo machinery — no reason to ship into the image.
+# (nginx.conf is NOT here — the prod stage COPYs it.)
+.git
+.gitignore
+.dockerignore
+Dockerfile
+
+# Dev-only scripts (smoke.ts uses tsx which isn't installed in the image).
+# Excluded mostly for layer-cache stability: editing smoke tests shouldn't
+# invalidate the prod build layer.
+scripts
+
+# Vite's on-disk dev cache.  Benign to include but it's host-generated
+# noise that churns the COPY layer.
+.vite
+
+# OS / editor droppings.
+.DS_Store
+*.swp

@@ -1,0 +1,202 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://geometry-chess/schemas/piece.schema.json",
+  "title": "PieceDefinition",
+  "description": "One piece type — identity, glyphs, and full movement grammar. See docs/SCHEMAS.md §1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "glyphs", "orientation", "isRoyal", "movement"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]*$",
+      "description": "Stable identifier. Single uppercase letter for standard pieces (P,N,B,R,Q,K); multi-char for customs."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "glyphs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["white", "black"],
+      "properties": {
+        "white": { "type": "string", "minLength": 1 },
+        "black": { "type": "string", "minLength": 1 }
+      }
+    },
+    "orientation": {
+      "enum": ["none", "forward"],
+      "description": "'forward' → movement vectors are in the piece's local frame and rotated by its facing direction. 'none' → board-frame, colour-invariant."
+    },
+    "isRoyal": {
+      "type": "boolean",
+      "description": "If true, check/mate detection tracks this piece. May be true on 0 or many piece types."
+    },
+    "movement": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/MovementAtom" },
+      "description": "Union of atoms — the piece may use any one of these on a given turn."
+    },
+    "captureResolution": {
+      "$ref": "#/definitions/CaptureResolution",
+      "default": { "type": "replace" }
+    },
+    "protection": {
+      "$ref": "#/definitions/Protection",
+      "default": { "type": "none" }
+    },
+    "promotion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rank", "options"],
+      "properties": {
+        "rank": {
+          "oneOf": [
+            { "const": "last" },
+            { "type": "integer", "minimum": 0 }
+          ],
+          "description": "'last' resolves to rank n-1 in the piece's forward direction. No-op on topologies with periodic rank axis."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "pieceTypeIds the player may promote to."
+        }
+      }
+    }
+  },
+
+  "definitions": {
+    "IntVector2": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer" },
+      "description": "(df, dr) in (file, rank) space. For orientation='forward' pieces this is local-frame (0,+1 = my forward)."
+    },
+
+    "MovementAtom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "vectors", "can"],
+      "properties": {
+        "kind": {
+          "enum": ["slide", "leap"],
+          "description": "slide = walk a ray one step at a time, stop at first blocker. leap = jump directly to offset, ignoring intermediate squares."
+        },
+        "vectors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/IntVector2" }
+        },
+        "range": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": null,
+          "description": "For kind='slide' only. null = topology default (n-1)."
+        },
+        "can": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["move", "capture"] },
+          "description": "['move'] = quiet-only (pawn push). ['capture'] = capture-only (pawn diag). Both = normal."
+        },
+        "if": {
+          "$ref": "#/definitions/MovementCondition",
+          "description": "Gate. Atom is only active when this holds. MVP only honours 'initialPosition'."
+        },
+        "requiresEmpty": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/IntVector2" },
+          "description": "Local-frame offsets that must be vacant for this atom to fire (pawn double-push path clearance)."
+        }
+      }
+    },
+
+    "MovementCondition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "initialPosition" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "rank" },
+            "value": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id"],
+          "properties": {
+            "type": { "const": "custom" },
+            "id": { "type": "string" }
+          },
+          "description": "Escape hatch — engine plugin keyed on id."
+        }
+      ]
+    },
+
+    "CaptureResolution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "replace" } },
+          "description": "Default. Move to dest, remove occupant."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "offset"],
+          "properties": {
+            "type": { "const": "displace" },
+            "offset": { "$ref": "#/definitions/IntVector2" }
+          },
+          "description": "En-passant generalisation: captured piece is at dest+offset, not dest."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "ranged" } },
+          "description": "Rifle chess: remove the target WITHOUT moving."
+        }
+      ]
+    },
+
+    "Protection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "none" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "immune" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "royal" } }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://geometry-chess/schemas/position.schema.json",
+  "title": "PositionDefinition",
+  "description": "Starting (or mid-game) placement of pieces. Carries per-piece facing so pawns on a Möbius strip can point whichever way they ended up after a wrap. See docs/SCHEMAS.md §3.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["turn", "placements"],
+  "properties": {
+    "turn": {
+      "enum": ["white", "black"]
+    },
+    "placements": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Placement" }
+    }
+  },
+
+  "definitions": {
+    "Placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["square", "pieceTypeId", "color"],
+      "properties": {
+        "square": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "integer", "minimum": 0 },
+          "description": "(file, rank), 0-indexed."
+        },
+        "pieceTypeId": {
+          "type": "string",
+          "description": "Matches a PieceDefinition.id."
+        },
+        "color": {
+          "enum": ["white", "black"]
+        },
+        "facing": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "integer", "minimum": -1, "maximum": 1 },
+          "description": "(df, dr) unit vector in board coords. Only meaningful for pieces whose definition has orientation='forward'. Default: (0,1) for white, (0,-1) for black. Engine snaps to one of the four axial directions.",
+          "default": null
+        },
+        "hasMoved": {
+          "type": "boolean",
+          "default": false,
+          "description": "Consumed by movement atoms gated on {if: {type: 'initialPosition'}}. Set true when importing a mid-game position."
+        }
+      }
+    }
+  }
+}

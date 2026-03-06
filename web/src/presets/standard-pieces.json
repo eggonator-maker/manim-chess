@@ -1,0 +1,105 @@
+[
+  {
+    "id": "K",
+    "name": "King",
+    "glyphs": { "white": "♔", "black": "♚" },
+    "orientation": "none",
+    "isRoyal": true,
+    "movement": [
+      {
+        "kind": "leap",
+        "vectors": [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]],
+        "can": ["move", "capture"]
+      }
+    ]
+  },
+  {
+    "id": "Q",
+    "name": "Queen",
+    "glyphs": { "white": "♕", "black": "♛" },
+    "orientation": "none",
+    "isRoyal": false,
+    "movement": [
+      {
+        "kind": "slide",
+        "vectors": [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]],
+        "range": null,
+        "can": ["move", "capture"]
+      }
+    ]
+  },
+  {
+    "id": "R",
+    "name": "Rook",
+    "glyphs": { "white": "♖", "black": "♜" },
+    "orientation": "none",
+    "isRoyal": false,
+    "movement": [
+      {
+        "kind": "slide",
+        "vectors": [[1,0],[-1,0],[0,1],[0,-1]],
+        "range": null,
+        "can": ["move", "capture"]
+      }
+    ]
+  },
+  {
+    "id": "B",
+    "name": "Bishop",
+    "glyphs": { "white": "♗", "black": "♝" },
+    "orientation": "none",
+    "isRoyal": false,
+    "movement": [
+      {
+        "kind": "slide",
+        "vectors": [[1,1],[1,-1],[-1,1],[-1,-1]],
+        "range": null,
+        "can": ["move", "capture"]
+      }
+    ]
+  },
+  {
+    "id": "N",
+    "name": "Knight",
+    "glyphs": { "white": "♘", "black": "♞" },
+    "orientation": "none",
+    "isRoyal": false,
+    "movement": [
+      {
+        "kind": "leap",
+        "vectors": [[1,2],[2,1],[2,-1],[1,-2],[-1,-2],[-2,-1],[-2,1],[-1,2]],
+        "can": ["move", "capture"]
+      }
+    ]
+  },
+  {
+    "id": "P",
+    "name": "Pawn",
+    "glyphs": { "white": "♙", "black": "♟" },
+    "orientation": "forward",
+    "isRoyal": false,
+    "movement": [
+      {
+        "kind": "leap",
+        "vectors": [[0, 1]],
+        "can": ["move"]
+      },
+      {
+        "kind": "leap",
+        "vectors": [[-1, 1], [1, 1]],
+        "can": ["capture"]
+      },
+      {
+        "kind": "leap",
+        "vectors": [[0, 2]],
+        "can": ["move"],
+        "if": { "type": "initialPosition" },
+        "requiresEmpty": [[0, 1]]
+      }
+    ],
+    "promotion": {
+      "rank": "last",
+      "options": ["Q", "R", "B", "N"]
+    }
+  }
+]

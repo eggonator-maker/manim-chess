@@ -1,0 +1,62 @@
+# Dev compose.  One service for now; backend slots in as a peer later.
+#
+#   docker compose up            # first run, or after lockfile changes
+#   docker compose up --build    # force image rebuild
+#
+# CTRL-C to stop, `docker compose down` to clean up.
+#
+# ---------------------------------------------------------------------------
+# The node_modules problem
+# ---------------------------------------------------------------------------
+# We bind-mount ./web → /app so edits on the host show up in the
+# container.  But that mount *includes* ./web/node_modules, which was
+# installed on macOS and contains darwin-native binaries (darwin-x64
+# on Intel, darwin-arm64 on Apple Silicon).  Neither runs in an
+# alpine-linux container — you get ENOEXEC on the first esbuild spawn.
+#
+# The fix is the second volume entry: an anonymous volume mounted at
+# /app/node_modules.  Volume mounts layer *on top of* bind mounts, so
+# this masks the host's copy.  On first `up`, Docker populates the
+# fresh anonymous volume from the image's /app/node_modules (the one
+# `npm ci` built, for linux).  After that it persists across restarts.
+#
+# Consequence: adding a new dependency is a 2-step dance.
+#   1.  npm install <pkg>        (on host — updates lockfile)
+#   2.  docker compose down -v   (nuke the stale anonymous volume)
+#       docker compose up --build
+#
+# If you skip step 2, the container will still be running with the old
+# node_modules and you'll get "Cannot find module" at runtime despite
+# the package.json looking right.  Easy trap.
+# ---------------------------------------------------------------------------
+
+name: geometry-chess
+
+services:
+  web:
+    build:
+      context: ./web
+      target: dev
+    ports:
+      - "5192:5192"
+    volumes:
+      # Source bind mount.  `:delegated` relaxes host↔container write
+      # consistency (container is authoritative, host catches up).  On
+      # Docker-for-Mac this measurably helps Vite's on-disk cache
+      # churn; on Linux it's a no-op.
+      - ./web:/app:delegated
+      # Mask host node_modules — see block comment above.
+      - /app/node_modules
+    environment:
+      # Redundant with the Dockerfile ENV, but explicit here so anyone
+      # reading compose alone sees the knob that flips Vite's
+      # polling-watch + 0.0.0.0-bind behaviour.
+      IN_DOCKER: "1"
+    # Dev server should come back if it crashes on a bad HMR compile,
+    # but not fight you on `docker compose down`.
+    restart: unless-stopped
+    # Map ^C in the attached terminal to a clean SIGTERM (dumb-init
+    # will forward it to node, node's SIGTERM handler brings vite
+    # down gracefully).
+    stop_signal: SIGTERM
+    stop_grace_period: 5s

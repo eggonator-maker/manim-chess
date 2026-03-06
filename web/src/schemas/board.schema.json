@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://geometry-chess/schemas/board.schema.json",
+  "title": "BoardDefinition",
+  "description": "Board topology + size + per-game rule knobs. See docs/SCHEMAS.md §2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "topology", "n"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "topology": {
+      "enum": ["flat", "cylinder", "torus", "mobius"],
+      "description": "Closed set — topologies are parameterised functions (the _embed map), not data, so adding a new one means adding a class in engine/topology.ts."
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 26,
+      "description": "Board size (n × n). Max 26 because file names are a-z."
+    },
+    "topologyParams": {
+      "type": "object",
+      "additionalProperties": { "type": "number" },
+      "description": "Per-topology geometric params. flat: {}. cylinder: {radius}. torus: {R, r}. mobius: {R, stripWidth}. All optional — each topology has sensible defaults (usually n/2π for radii so squares stay ~square)."
+    },
+    "sliderRangeOverrides": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "description": "pieceTypeId → max steps for slide atoms. Port of manim RuleSet(max_range={...}). On a torus an unbounded bishop hits half the board; cap to 3-4."
+    },
+    "disabledPieces": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "description": "pieceTypeIds whose move generator is suppressed. Pieces stay on board but freeze."
+    }
+  }
+}
