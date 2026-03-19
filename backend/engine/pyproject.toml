@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chess_engine"
+version = "0.1.0"
+description = "Topology-agnostic chess engine: flat/cylinder/torus boards, JSON-driven custom pieces"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov",
+]
+
+[tool.setuptools.packages.find]
+include = ["chess_engine*"]
+
+[tool.setuptools.package-data]
+chess_engine = ["presets/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

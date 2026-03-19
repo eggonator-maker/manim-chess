@@ -1,87 +1,69 @@
 /**
- * Root shell.
+ * Root router.
  *
- * Layout grid defined in app.css:
- *   topbar  topbar
- *   board   sidebar
+ * Everything under `/game`, `/rulesets`, and the lobby is auth-gated —
+ * `RequireAuth` redirects to `/login` if the authStore has no user.
+ * `/local` is deliberately NOT gated: local play never touches the
+ * server, so you can use it without logging in.
  *
- * Keyboard shortcuts mirror manim-chess interactive.py:
- *   u      undo last move
- *   Esc    deselect
- *
- * The two board views live under the same .board-area container;
- * only one is mounted at a time (no "hidden but live" — R3F's
- * requestAnimationFrame loop keeps running even for display:none
- * canvases, so we unmount to actually stop the draw loop).
+ * Auth bootstrap (`authStore.bootstrap()`) runs once on mount.  While
+ * it's in flight the router shows a blank shell — it's a single
+ * `/auth/me` round trip, so the flash is sub-100ms on localhost.
  */
 
 import { useEffect } from "react";
-import { useGameStore } from "./store/gameStore";
-import { EditorPalette } from "./ui/EditorPalette";
-import { HUD } from "./ui/HUD";
-import { ImportExport } from "./ui/ImportExport";
-import { Leaderboard } from "./ui/Leaderboard";
-import { MoveLog } from "./ui/MoveLog";
-import { PresetLibrary } from "./ui/PresetLibrary";
-import { ViewToggle } from "./ui/ViewToggle";
-import { Board2D } from "./view2d/Board2D";
-import { Board3D } from "./view3d/Board3D";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
+import { useAuthStore } from "./store/authStore";
+import { GamePage } from "./pages/GamePage";
+import { LobbyPage } from "./pages/LobbyPage";
+import { LocalPlayPage } from "./pages/LocalPlayPage";
+import { LoginPage } from "./pages/LoginPage";
+import { RulesetEditorPage } from "./pages/RulesetEditorPage";
+import { RulesetListPage } from "./pages/RulesetListPage";
 
 export function App() {
-  const viewMode = useGameStore((s) => s.viewMode);
-  const undo = useGameStore((s) => s.undo);
-  const deselect = useGameStore((s) => s.deselect);
+  const bootstrap = useAuthStore((s) => s.bootstrap);
+  const loading = useAuthStore((s) => s.loading);
 
-  // Global keyboard shortcuts.  Listen on window rather than the
-  // grid element so they work regardless of focus (the R3F canvas
-  // steals focus on click and is not naturally a keyboard target).
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      // Don't eat keystrokes aimed at real inputs (preset <select>,
-      // future in-page chat, etc.).
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  // Restore session from localStorage + verify with the server.
+  // Runs once — bootstrap is a stable closure from zustand.
+  useEffect(() => { void bootstrap(); }, [bootstrap]);
 
-      if (e.key === "u" || e.key === "U") {
-        e.preventDefault();
-        undo();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        deselect();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, deselect]);
+  if (loading) {
+    return <div className="page-center"><div>…</div></div>;
+  }
 
   return (
-    <div className="app">
-      <div className="topbar">
-        <HUD />
-        <ViewToggle />
-        <ImportExport />
-      </div>
-
-      <div className="board-area">
-        {viewMode === "3d" ? (
-          <Board3D />
-        ) : (
-          <div className="board2d-wrap">
-            <Board2D />
-          </div>
-        )}
-        {/* Palette mounts last → highest in the paint order under
-            `.board-area > * { inset: 0 }`.  Its root is pointer-
-            events:none so the camera overlay's buttons (one layer
-            down, bottom-right) remain clickable straight through it. */}
-        <EditorPalette />
-      </div>
-
-      <div className="sidebar">
-        <PresetLibrary />
-        <Leaderboard />
-        <MoveLog />
-      </div>
-    </div>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/local" element={<LocalPlayPage />} />
+        <Route path="/" element={<RequireAuth><LobbyPage /></RequireAuth>} />
+        <Route path="/game/:gameId" element={<RequireAuth><GamePage /></RequireAuth>} />
+        <Route path="/rulesets" element={<RequireAuth><RulesetListPage /></RequireAuth>} />
+        <Route path="/rulesets/:rulesetId" element={<RequireAuth><RulesetEditorPage /></RequireAuth>} />
+        {/* Catch-all → lobby.  `replace` so a typo'd URL doesn't pile
+            up history entries. */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   );
+}
+
+/** Redirect to /login if not authenticated.  Simple — we don't stash
+ *  the original URL for post-login redirect because in practice you
+ *  land on the lobby after login anyway and click through from there. */
+function RequireAuth({ children }: { children: JSX.Element }) {
+  const userId = useAuthStore((s) => s.userId);
+  const location = useLocation();
+  if (userId === null) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+  return children;
 }

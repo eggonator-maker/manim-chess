@@ -1,12 +1,34 @@
-# Dev compose.  One service for now; backend slots in as a peer later.
+# Dev compose — full stack.
 #
-#   docker compose up            # first run, or after lockfile changes
-#   docker compose up --build    # force image rebuild
+#   docker compose up --build    # first run / after lockfile or pyproject changes
+#   docker compose up            # subsequent runs
+#   docker compose down -v       # blow away the sqlite volume + node_modules volume
 #
-# CTRL-C to stop, `docker compose down` to clean up.
+# Four services:
+#   redis   — RQ backend.  Exposed on 6380 (NOT the default 6379) so it
+#             doesn't collide with a locally-installed redis-server.
+#   api     — FastAPI.  Exposed on 8471 (NOT the default 8000) for the
+#             same reason.  Inside the compose network it's still
+#             api:8000 — only the host-side mapping is shifted.
+#   worker  — RQ consumer.  Same image as api, different command.
+#             No ports — it speaks only to redis + sqlite.
+#   web     — Vite dev server.  Exposed on 5442 (Vite's default is 5173,
+#             so already non-default).  Proxies /api/* → api:8000.
 #
 # ---------------------------------------------------------------------------
-# The node_modules problem
+#  Shared sqlite
+# ---------------------------------------------------------------------------
+# api and worker BOTH need to see the same Game rows — the api inserts
+# a move, the worker reads it, commits a bot reply, the api's next poll
+# sees it.  We put the sqlite file on a named volume mounted into both
+# containers at /data.  Not production-grade (sqlite + multiple writers
+# = locking drama) but fine for dev: one human clicking at a time, one
+# worker processing one job at a time.  If either side sees "database
+# is locked", bump `check_same_thread` isn't the fix — switch to
+# postgres.  DATABASE_URL makes that a one-line change.
+#
+# ---------------------------------------------------------------------------
+#  The node_modules problem (carried over from the original compose)
 # ---------------------------------------------------------------------------
 # We bind-mount ./web → /app so edits on the host show up in the
 # container.  But that mount *includes* ./web/node_modules, which was
@@ -30,15 +52,86 @@
 # the package.json looking right.  Easy trap.
 # ---------------------------------------------------------------------------
 
-name: geometry-chess
+name: geometry-chess-b
+
+# One build, two services.  `x-` prefix marks it a YAML anchor, not a
+# compose key.  api and worker both inherit `build`, `volumes`, `env`,
+# `depends_on` — they differ only in `command` and (for api) `ports`.
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    target: runtime
+  volumes:
+    # Bind-mount source for hot edits.  The editable install in the
+    # image points at /app/{engine,api}; mounting on top of that means
+    # a save on the host is visible to the running process immediately
+    # (modulo uvicorn --reload picking it up, which we enable below).
+    - ./backend/engine:/app/engine:delegated
+    - ./backend/api:/app/api:delegated
+    # Shared sqlite lives here.
+    - chessdb:/data
+  environment:
+    DATABASE_URL: sqlite:////data/chess.db
+    REDIS_URL: redis://redis:6379/0
+    AUTH_MODE: dev
+  depends_on:
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
 
 services:
+  redis:
+    image: redis:7-alpine
+    # Host port 6380 → container port 6379.  If you have redis-server
+    # running locally on 6379 (brew services, say), this won't fight it.
+    # The api/worker talk to redis:6379 over the compose network and
+    # don't care what the host mapping is.
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    restart: unless-stopped
+
+  api:
+    <<: *backend-common
+    command:
+      # --reload watches /app for changes (via the bind-mount).  With
+      # the :delegated consistency flag on the mounts, file events do
+      # cross from the macOS host — no polling workaround needed here.
+      - uvicorn
+      - chess_api.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+    ports:
+      # Host 8471 → container 8000.  The vite proxy hits api:8000
+      # (internal network name); this mapping is only for hitting the
+      # API directly from the host (curl, postman, swagger UI at
+      # http://localhost:8471/docs).
+      - "8471:8000"
+
+  worker:
+    <<: *backend-common
+    command:
+      - python
+      - -m
+      - chess_api.worker.run
+    # No ports.  Worker consumes from redis, writes to sqlite.
+    # Nothing to talk to it from outside.
+
   web:
     build:
       context: ./web
       target: dev
     ports:
-      - "5192:5192"
+      # Vite's default port is 5173; we're on 5442 everywhere (vite
+      # config, Dockerfile EXPOSE, here).
+      - "5442:5442"
     volumes:
       # Source bind mount.  `:delegated` relaxes host↔container write
       # consistency (container is authoritative, host catches up).  On
@@ -52,6 +145,8 @@ services:
       # reading compose alone sees the knob that flips Vite's
       # polling-watch + 0.0.0.0-bind behaviour.
       IN_DOCKER: "1"
+    depends_on:
+      - api
     # Dev server should come back if it crashes on a bad HMR compile,
     # but not fight you on `docker compose down`.
     restart: unless-stopped
@@ -60,3 +155,6 @@ services:
     # down gracefully).
     stop_signal: SIGTERM
     stop_grace_period: 5s
+
+volumes:
+  chessdb:

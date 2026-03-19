@@ -32,7 +32,7 @@ FROM deps AS dev
 ENV NODE_ENV=development \
     IN_DOCKER=1
 
-EXPOSE 5192
+EXPOSE 5442
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["npm", "run", "dev"]

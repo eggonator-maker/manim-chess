@@ -1,21 +1,29 @@
 /**
  * Zustand store — the single source of truth for game + UI state.
  *
- * The selection FSM (`clickSquare`) is a direct port of
- * manim_chess/interactive.py:InteractiveChess.on_mouse_press:
+ * Two operating modes, switched on `gameId`:
  *
+ *   - Local (`gameId === null`): self-contained.  Move generation and
+ *     validation run against the in-process engine.  Used for the
+ *     position editor, preset scratching, and offline play.
+ *
+ *   - Server-backed (`gameId !== null`): the backend is authoritative.
+ *     `_select` still uses the local engine for responsive highlighting
+ *     (round trip for green dots feels laggy), but `_commitMove` sends
+ *     the move to the server and hydrates from its response.  If
+ *     client/server disagree, the server's state wins — the hydrate
+ *     overwrites whatever the client's engine THOUGHT the new state
+ *     would be.
+ *
+ * The selection FSM (`clickSquare`) is the same either way:
  *   1. Nothing selected + clicked own piece → select
  *   2. Selected + clicked legal dest → move
  *   3. Selected + clicked other own piece → reselect
  *   4. Anything else → deselect
- *
- * All move validation goes through the mock API, not the local engine
- * directly — so when the real server shows up only `api/mockApi.ts`
- * changes.
  */
 
 import { create } from "zustand";
-import * as api from "../api/mockApi";
+import * as api from "../api/client";
 import type { GameOverReason, RuleSet } from "../engine/rules";
 import {
   exportGameRecord,
@@ -75,9 +83,17 @@ export type EditorBrush =
   | { typeId: PieceTypeId; color: Color }
   | "erase";
 
+/** Server seat assignment — null = open seat (anyone can move for that
+ *  colour), or a user ID string.  Matches what GET /games/{id} returns. */
+export interface Seats {
+  white: string | null;
+  black: string | null;
+  yourSeat: "white" | "black" | null;
+}
+
 interface GameStore {
   // --- engine-owned --------------------------------------------------------
-  /** The full imported record.  Re-used verbatim on export. */
+  /** The full game record.  Re-used verbatim on export. */
   record: GameRecord;
   topology: BoardTopology;
   ruleset: RuleSet;
@@ -86,6 +102,17 @@ interface GameStore {
   moveLog: PlayedMove[];
   gameOver: GameOverReason | null;
 
+  // --- server connection ---------------------------------------------------
+  /** Server game ID, or null for local-only games.  Everything below
+   *  the selection FSM branches on this. */
+  gameId: string | null;
+  /** Populated when gameId is set.  Tells the click handler which
+   *  pieces you're allowed to pick up. */
+  seats: Seats | null;
+  /** True while a server round trip is in flight.  Distinct from
+   *  `isAnimating` because a poll() doesn't animate anything. */
+  isSyncing: boolean;
+
   // --- selection FSM (local-only, never sent to server) --------------------
   selected: Square | null;
   /** Populated on select.  Key = destination square. */
@@ -93,38 +120,21 @@ interface GameStore {
 
   // --- UI ------------------------------------------------------------------
   viewMode: ViewMode;
-  /** Click-immunity guard while a move animation is in flight.
-   *  Port of `InteractiveChess._animating`. */
+  /** Click-immunity guard while a move animation is in flight. */
   isAnimating: boolean;
-  /** Which preset factory produced the current game.  Lets the size
-   *  controls rebuild the right variant when you spin a dimension.
-   *  `null` when the current game came from a JSON import (no preset
-   *  to rebuild). */
+  /** Which preset factory produced the current local game.  Null when
+   *  server-backed OR when loaded from JSON (no factory to rebuild). */
   presetKey: string | null;
-  /** Current board dimensions — persist across preset switches so
-   *  going flat→cylinder keeps your chosen shape.  Tracked separately
-   *  so you can spin files without touching ranks. */
   boardFiles: number;
   boardRanks: number;
 
-  // --- position editor -----------------------------------------------------
-  /** When true, clickSquare paints instead of running the selection
-   *  FSM.  Both view layers route through clickSquare so flipping this
-   *  one flag re-purposes all their tile-click handling without them
-   *  knowing. */
+  // --- position editor (local-only, disabled when gameId !== null) ---------
   editorMode: boolean;
   editorBrush: EditorBrush;
-  /** User-saved starting positions.  In-memory mirror of
-   *  localStorage; every mutation writes through. */
   customPresets: CustomPreset[];
 
-  // --- ledger --------------------------------------------------------------
-  /** Who's sitting where.  Persisted on change; hydrated at module-
-   *  eval like customPresets.  Not used by the engine — purely for
-   *  stamping logged games / preset authors / export metadata. */
+  // --- ledger (localStorage — independent of server games) -----------------
   players: PlayerSeats;
-  /** Auto-appended at game-over, NOT undone by undo().  See
-   *  _commitMove. */
   gameLog: LoggedGame[];
 
   // --- actions -------------------------------------------------------------
@@ -132,24 +142,26 @@ interface GameStore {
   deselect: () => void;
   undo: () => void;
   newGame: (presetKey?: string, nf?: number, nr?: number) => void;
-  /** Start over from whatever `record.start` currently is.
-   *  Differs from `newGame()` in one case: when `presetKey === null`
-   *  (imported game or loaded custom position), `newGame()` would fall
-   *  back to DEFAULT_PRESET and LOSE your custom start — `restart()`
-   *  reloads from the record you already have.  For preset games the
-   *  two are equivalent (the factory rebuilds the same record). */
   restart: () => void;
-  /** Spin one or both dimensions.  Partial update: `{files: 10}`
-   *  leaves ranks where they are.  Rebuilds the game (discarding
-   *  the move log) because you can't port a half-played position
-   *  onto a differently-sized board. */
   setBoardDims: (d: { files?: number; ranks?: number }) => void;
   loadGameRecord: (record: GameRecord) => void;
   exportGameRecord: () => GameRecord;
   setViewMode: (m: ViewMode) => void;
   setAnimating: (a: boolean) => void;
 
-  // --- editor actions ------------------------------------------------------
+  // --- server actions ------------------------------------------------------
+  /** Fetch GET /games/{id} and hydrate the store.  Replaces any
+   *  in-progress local game.  Call on GamePage mount. */
+  connectToServerGame: (gameId: string) => Promise<void>;
+  /** Re-fetch the current server game.  Call on a timer, or when the
+   *  user clicks "refresh", or when they return from backgrounded
+   *  tab.  No-op if not currently connected. */
+  pollServerGame: () => Promise<void>;
+  /** Clear the server connection and fall back to a fresh local
+   *  preset.  Call on GamePage unmount / navigation away. */
+  disconnectServerGame: () => void;
+
+  // --- editor actions (local-only) -----------------------------------------
   setEditorMode: (on: boolean) => void;
   setEditorBrush: (b: EditorBrush) => void;
   paintSquare: (sq: Square) => void;
@@ -165,7 +177,7 @@ interface GameStore {
 }
 
 // ---------------------------------------------------------------------------
-//  Hydration helper
+//  Hydration helpers
 // ---------------------------------------------------------------------------
 
 function hydrate(loaded: LoadedGame) {
@@ -183,35 +195,46 @@ function hydrate(loaded: LoadedGame) {
   };
 }
 
+/** Hydrate from a server GameState response.  We trust the server's
+ *  `record` (which includes the full move list) and replay it locally
+ *  to get a moveLog + live engine state — then OVERRIDE gameOver with
+ *  the server's value.  If client and server engines ever disagree
+ *  about a terminal position, the server is right. */
+function hydrateFromServerState(server: api.GameState) {
+  const loaded = loadGameRecord(server.record);
+  return {
+    record: loaded.record,
+    topology: loaded.topology,
+    ruleset: loaded.ruleset,
+    pieceDefs: loaded.pieceDefs,
+    gameState: loaded.currentState,
+    moveLog: loaded.moveLog,
+    gameOver: server.gameOver,  // server wins
+    selected: null,
+    legalDests: new Map<SquareKey, CandidateMove>(),
+    boardFiles: server.record.board.n,
+    boardRanks: server.record.board.m ?? server.record.board.n,
+  };
+}
+
 // ---------------------------------------------------------------------------
 //  Store
 // ---------------------------------------------------------------------------
 
-/** Clamp one axis.  Applied independently to files and ranks — a 4×16
- *  board is fine, both axes are in-range on their own.  Also guards
- *  against `valueAsNumber` returning NaN when the user backspaces the
- *  input empty: NaN falls through both comparisons, Math.floor(NaN) is
- *  still NaN, and Math.max(MIN, NaN) is NaN.  Catch it first. */
 const clampDim = (n: number) =>
   Number.isFinite(n)
     ? Math.min(MAX_BOARD_SIZE, Math.max(MIN_BOARD_SIZE, Math.floor(n)))
     : MIN_BOARD_SIZE;
 
 export const useGameStore = create<GameStore>((set, get) => {
-  // Initial hydration from the default preset at the default square size.
+  // Initial hydration from the default preset at the default square
+  // size — this is the "nothing loaded yet" state.  GamePage will
+  // overwrite it with connectToServerGame() on mount.
   const initial = hydrate(
     loadGameRecord(
       PRESETS[DEFAULT_PRESET]!.build(DEFAULT_BOARD_SIZE, DEFAULT_BOARD_SIZE),
     ),
   );
-
-  // Bind the mock API to read live state from this store.  The API
-  // layer pulls rather than the store pushing, so the dep arrow points
-  // store → api as designed.
-  api.bindLocalContext({
-    getState: () => get().gameState,
-    getRuleset: () => get().ruleset,
-  });
 
   return {
     ...initial,
@@ -221,39 +244,49 @@ export const useGameStore = create<GameStore>((set, get) => {
     boardFiles: DEFAULT_BOARD_SIZE,
     boardRanks: DEFAULT_BOARD_SIZE,
 
+    gameId: null,
+    seats: null,
+    isSyncing: false,
+
     editorMode: false,
-    // Default brush is white pawn — the piece you're most likely to
-    // place lots of, and the least destructive thing to accidentally
-    // stamp when you enter editor mode and click without thinking.
     editorBrush: { typeId: STD_PIECES.PAWN, color: Color.WHITE },
     customPresets: readCustomPresets(),
     players: readPlayers(),
     gameLog: readGameLog(),
 
     // ---------------------------------------------------------------
-    //  The selection FSM.  Single entry point — both view layers
-    //  dispatch here and let the store decide what the click means.
+    //  Selection FSM — single entry point for all board clicks.
     // ---------------------------------------------------------------
 
     clickSquare: async (sq: Square) => {
-      // Editor routing lives at the very top — above the animation
-      // and game-over guards — because painting is always allowed.
-      // You specifically WANT to be able to paint your way out of a
-      // mate-in-0 position.
+      // Editor routing at the very top — painting is always allowed
+      // (you WANT to paint your way out of mate-in-0).  Editor mode
+      // is disabled for server games, so this branch can only fire
+      // when gameId === null.
       if (get().editorMode) {
         get().paintSquare(sq);
         return;
       }
 
-      const { gameState, selected, legalDests, isAnimating, gameOver } = get();
+      const { gameState, selected, legalDests, isAnimating, gameOver, seats } = get();
 
       if (isAnimating || gameOver) return;
 
       const occupant = pieceAt(gameState, sq);
 
+      // Seat gate for server games: only select pieces of your own
+      // colour.  yourSeat === null means "open seat — you can play
+      // for either side" (sandbox mode), so no gating then.
+      const canSelect = (p: Piece): boolean => {
+        if (p.color !== gameState.turn) return false;
+        if (seats === null || seats.yourSeat === null) return true; // local OR open seat
+        const myColor = seats.yourSeat === "white" ? Color.WHITE : Color.BLACK;
+        return p.color === myColor;
+      };
+
       // --- branch 1: nothing selected -----------------------------
       if (selected === null) {
-        if (occupant && occupant.color === gameState.turn) {
+        if (occupant && canSelect(occupant)) {
           await _select(sq);
         }
         return;
@@ -267,11 +300,10 @@ export const useGameStore = create<GameStore>((set, get) => {
       }
 
       // --- branch 3: clicked another of our own pieces → reselect -
-      if (occupant && occupant.color === gameState.turn) {
+      if (occupant && canSelect(occupant)) {
         if (!sqEq(sq, selected)) {
           await _select(sq);
         } else {
-          // clicked the already-selected piece → toggle off
           get().deselect();
         }
         return;
@@ -290,6 +322,11 @@ export const useGameStore = create<GameStore>((set, get) => {
     // ---------------------------------------------------------------
 
     undo: () => {
+      // Server games don't have an undo endpoint — the move log on
+      // the server is append-only.  Quietly no-op instead of
+      // corrupting the local view.
+      if (get().gameId !== null) return;
+
       const { gameState, moveLog, ruleset } = get();
       if (moveLog.length === 0) return;
       const last = moveLog[moveLog.length - 1]!;
@@ -311,6 +348,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       const ranks = clampDim(nr ?? get().boardRanks);
       set({
         ...hydrate(loadGameRecord(preset.build(files, ranks))),
+        gameId: null,     // newGame always drops any server connection
+        seats: null,
         presetKey: key,
         boardFiles: files,
         boardRanks: ranks,
@@ -318,45 +357,38 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     restart: () => {
-      const { presetKey, record } = get();
+      const { presetKey, record, gameId } = get();
+      // Server games can't be restarted from here — that'd be a new
+      // server-side game.  Caller should use the lobby's "new game"
+      // flow instead.
+      if (gameId !== null) return;
       if (presetKey !== null) {
-        // Rebuild from the factory — fresh record, presetKey stays
-        // set so the size spinners stay live.
         get().newGame();
       } else {
-        // Imported or custom position.  Reload from record.start
-        // with the move list wiped — we want a fresh game FROM this
-        // start, not a replay to wherever the record's moves end.
-        // (An imported record can legitimately have moves in it.)
         get().loadGameRecord({ ...record, moves: [], result: "in-progress" });
       }
     },
 
     setBoardDims: ({ files, ranks }) => {
-      const { presetKey, boardFiles, boardRanks } = get();
+      const { presetKey, boardFiles, boardRanks, gameId } = get();
+      // Dimension spinners are irrelevant to a server game — the
+      // board shape is fixed once the game is created.
+      if (gameId !== null) return;
       const nf = files !== undefined ? clampDim(files) : boardFiles;
       const nr = ranks !== undefined ? clampDim(ranks) : boardRanks;
       if (nf === boardFiles && nr === boardRanks) return;
       if (presetKey === null) {
-        // Imported game — no preset to rebuild from.  Park the knobs
-        // so the UI stays in sync; the user can pick a preset from
-        // the dropdown to actually get a game at this shape.
         set({ boardFiles: nf, boardRanks: nr });
         return;
       }
-      // Rebuilding discards the game in progress.  Intentional —
-      // there's no sane way to carry a half-played 8×8 game onto a
-      // 10×12 board.
       get().newGame(presetKey, nf, nr);
     },
 
     loadGameRecord: (record: GameRecord) => {
-      // An imported game carries its own dimensions.  Mirror them
-      // into the store so the UI spinners show the truth, and clear
-      // presetKey so the spinners know there's nothing to rebuild
-      // from.  `m` is optional (pre-N×M exports) → square fallback.
       set({
         ...hydrate(loadGameRecord(record)),
+        gameId: null,
+        seats: null,
         presetKey: null,
         boardFiles: record.board.n,
         boardRanks: record.board.m ?? record.board.n,
@@ -366,10 +398,6 @@ export const useGameStore = create<GameStore>((set, get) => {
     exportGameRecord: () => {
       const { record, moveLog, gameOver, players } = get();
       const out = exportGameRecord(record, moveLog, gameOver);
-      // Bake seat names into meta.players.  Schema slot already
-      // exists (schemas/index.ts:118), just nobody filled it.  Only
-      // write the key if at least one seat is named — keeps exports
-      // from a never-configured install byte-identical to before.
       if (players.white || players.black) {
         out.meta = {
           ...out.meta,
@@ -380,6 +408,62 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     // ---------------------------------------------------------------
+    //  Server connection
+    // ---------------------------------------------------------------
+
+    connectToServerGame: async (gameId: string) => {
+      set({ isSyncing: true, editorMode: false });
+      try {
+        const server = await api.getGame(gameId);
+        set({
+          ...hydrateFromServerState(server),
+          gameId: server.id,
+          seats: server.seats,
+          presetKey: null,
+          isSyncing: false,
+        });
+      } catch (e) {
+        set({ isSyncing: false });
+        throw e; // let the page's error boundary handle it
+      }
+    },
+
+    pollServerGame: async () => {
+      const { gameId } = get();
+      if (gameId === null) return;
+      set({ isSyncing: true });
+      try {
+        const server = await api.getGame(gameId);
+        // Only re-hydrate if the server's ply count differs — avoids
+        // clobbering a mid-selection click if nothing changed.  (A
+        // more thorough check would compare the full move list, but
+        // ply count is enough for "did my opponent move".)
+        if (server.ply !== get().moveLog.length) {
+          set({
+            ...hydrateFromServerState(server),
+            gameId: server.id,
+            seats: server.seats,
+          });
+        } else {
+          // Seats might have changed (someone joined an open seat)
+          // even if the board didn't.  Cheap update.
+          set({ seats: server.seats });
+        }
+      } catch (e) {
+        console.warn("poll failed:", e);
+      } finally {
+        set({ isSyncing: false });
+      }
+    },
+
+    disconnectServerGame: () => {
+      // Fall back to a fresh local game.  The lobby page re-establishes
+      // a server connection on its own mount, so this doesn't need to
+      // be clever about what state to preserve.
+      get().newGame();
+    },
+
+    // ---------------------------------------------------------------
     //  UI
     // ---------------------------------------------------------------
 
@@ -387,20 +471,17 @@ export const useGameStore = create<GameStore>((set, get) => {
     setAnimating: (a) => set({ isAnimating: a }),
 
     // ---------------------------------------------------------------
-    //  Position editor
+    //  Position editor (local-only)
     // ---------------------------------------------------------------
 
     setEditorMode: (on) => {
+      // Editor doesn't make sense against a server game — you can't
+      // paint pieces onto someone else's board.
+      if (get().gameId !== null) return;
       const { editorMode, gameState, record, ruleset } = get();
       if (on === editorMode) return;
 
       if (on) {
-        // Entering: keep the current pieces (common flow is "tweak
-        // one thing from here") but wipe the move log — that history
-        // belongs to the game-in-progress, and once you've painted a
-        // queen onto e4 the undo stack is nonsense.  Also wipe the
-        // selection so leftover highlights from play mode don't sit
-        // there looking clickable.
         set({
           editorMode: true,
           moveLog: [],
@@ -409,12 +490,6 @@ export const useGameStore = create<GameStore>((set, get) => {
           gameOver: null,
         });
       } else {
-        // Exiting: bake the live arrangement into `record.start`.
-        // Without this, a subsequent Export would write the STALE
-        // position (whatever record.start was before editing), not
-        // what you just built.  Same reason `gameOver` needs a fresh
-        // probe — you might have built a position that's already
-        // mate, and the HUD should say so.
         const start = stateToPosition(gameState);
         set({
           editorMode: false,
@@ -432,15 +507,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       const next = new Map(gameState.pieces);
 
       if (editorBrush === "erase") {
-        if (!next.has(key)) return; // no-op; skip the set() so the
-        next.delete(key);           // Pieces3D memo doesn't rerun
+        if (!next.has(key)) return;
+        next.delete(key);
       } else {
-        // hasMoved:false — this is a STARTING position.  A pawn you
-        // paint on rank 2 should still have its double-push.  If you
-        // entered editor mode mid-game and there are pieces you
-        // DIDN'T touch, those keep their hasMoved from play — which
-        // is correct: you're editing around them, not resetting them.
-        // Erase + re-paint if you want a piece reset.
         const p: Piece = {
           typeId: editorBrush.typeId,
           color: editorBrush.color,
@@ -470,10 +539,6 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (!trimmed) return;
       const { gameState, record, customPresets } = get();
 
-      // Snapshot the LIVE board state, not `record.start`.  In editor
-      // mode those diverge (record.start is only synced on exit).
-      // Outside editor mode they're identical but the live state is
-      // the authoritative one anyway.
       const snapshot: GameRecord = {
         ...record,
         meta: { title: trimmed, createdAt: new Date().toISOString() },
@@ -490,7 +555,6 @@ export const useGameStore = create<GameStore>((set, get) => {
         record: snapshot,
       };
 
-      // Prepend — newest first in the sidebar.
       const next = [preset, ...customPresets];
       set({ customPresets: next });
       writeCustomPresets(next);
@@ -499,12 +563,10 @@ export const useGameStore = create<GameStore>((set, get) => {
     loadCustomPreset: (id) => {
       const preset = get().customPresets.find((p) => p.id === id);
       if (!preset) return;
-      // Same path as file import.  Clears presetKey (so the topology
-      // spinners disable — correct, because a custom position is tied
-      // to a specific board shape) and drops out of editor mode
-      // (you're loading to play, not to keep editing).
       set({
         ...hydrate(loadGameRecord(preset.record)),
+        gameId: null,
+        seats: null,
         presetKey: null,
         boardFiles: preset.record.board.n,
         boardRanks: preset.record.board.m ?? preset.record.board.n,
@@ -539,100 +601,111 @@ export const useGameStore = create<GameStore>((set, get) => {
   //  Private helpers (closure-scoped, not on the public interface)
   // =================================================================
 
-  /** Select `sq`, fetch its legal moves from the (mock) server, and
-   *  populate the highlight map. */
+  /** Select `sq` and populate the highlight map.  Uses the LOCAL
+   *  engine even for server games — the client's ruleset was hydrated
+   *  from the server's record, so it knows the same pieces.  If they
+   *  diverge (client-only bug), the server will reject the move at
+   *  commit time anyway. */
   async function _select(sq: Square) {
-    // Optimistic: mark selected immediately so the blue ring shows up
-    // while we wait for the server.
     set({ selected: sq, legalDests: new Map() });
 
-    const { moves } = await api.fetchLegalMoves({
-      gameId: "local",
-      square: sq,
-    });
-
-    // Guard: if the user clicked somewhere else while we were
-    // waiting, drop this response on the floor.
-    if (get().selected === null || !sqEq(get().selected!, sq)) return;
+    // Local engine answer is instant — no latency, no stale-response
+    // guard needed.
+    const { ruleset, gameState } = get();
+    const moves = ruleset.movesFrom(gameState, sq);
 
     const dests = new Map<SquareKey, CandidateMove>();
     for (const m of moves) dests.set(sqKey(m.destination), m);
     set({ legalDests: dests });
   }
 
-  /** Validate via the (mock) server, then commit to local state. */
+  /** Commit a move.  Branches on `gameId`:
+   *  - local: apply via the engine, update moveLog, log terminal state
+   *  - server: POST /move, hydrate from the server's response */
   async function _commitMove(cand: CandidateMove) {
+    const { gameId } = get();
     set({ isAnimating: true });
     try {
+      if (gameId === null) {
+        _commitLocal(cand);
+        return;
+      }
+
+      // ---- server path ---------------------------------------------
       const resp = await api.validateMove({
-        gameId: "local",
+        gameId,
         origin: cand.origin,
         destination: cand.destination,
         promotion: cand.promotion,
       });
 
       if (!resp.ok) {
-        // Server says no.  In the mock this only happens if the
-        // store's state drifted from the "server" state, which can't
-        // happen today.  When the real server exists, this is where
-        // "your opponent moved first" surfaces.
+        // Server says no.  Usually "not your turn" (opponent moved
+        // while you were selecting) or the client's engine predicted
+        // a legal move the server disagrees with (bug).  Either way:
+        // deselect, and the next poll() will resync.
         console.warn("move rejected:", resp.reason);
         set({ selected: null, legalDests: new Map() });
         return;
       }
 
-      const { gameState, moveLog, ruleset, record, players, gameLog } = get();
-      const { next, played } = applyMove(
-        gameState,
-        resp.move.origin,
-        resp.move.destination,
-        resp.move.promotion,
-      );
-
-      // Compute terminal state once.  If the game just ended, the
-      // mating move lands in the ledger in the same set() as the
-      // board update — one render, one persist, no window where
-      // the HUD shows mate but the leaderboard is one frame behind.
-      const over = ruleset.gameOver(next);
-      let nextGameLog = gameLog;
-      if (over !== null) {
-        // applyMove already flipped the turn (state.ts:183), so
-        // `next.turn` is the side with NO legal moves — the side
-        // that's mated or stalemated.  On checkmate the winner is
-        // the OTHER colour; on stalemate nobody.
-        const loserSeat = next.turn === Color.WHITE ? "white" : "black";
-        const entry: LoggedGame = {
-          id: newGameLogId(),
-          at: new Date().toISOString(),
-          white: players.white,
-          black: players.black,
-          result: over,
-          winner:
-            over === "checkmate"
-              ? loserSeat === "white" ? "black" : "white"
-              : null,
-          board: record.board.name,
-          plies: moveLog.length + 1, // +1 = the move we just played
-        };
-        nextGameLog = [entry, ...gameLog];
-        writeGameLog(nextGameLog);
-        // undo() deliberately does NOT pop this — a logged result is
-        // a historical fact.  You can undo the move and play on, and
-        // if you reach mate again that logs too.  The ledger is an
-        // append-only record of "game-over was observed", not a
-        // projection of current board state.
-      }
-
+      // Server accepted — its response carries the new state.  We
+      // could apply locally and hope to agree, but hydrating straight
+      // from the server's record is drift-proof.  The server doesn't
+      // echo back `seats`, so keep the existing ones.
+      const { seats } = get();
       set({
-        gameState: next,
-        moveLog: [...moveLog, played],
-        gameOver: over,
-        gameLog: nextGameLog,
-        selected: null,
-        legalDests: new Map(),
+        ...hydrateFromServerState({
+          ...resp.state,
+          id: gameId,
+          seats: seats ?? { white: null, black: null, yourSeat: null },
+        }),
+        gameId,
+        seats,
       });
     } finally {
       set({ isAnimating: false });
     }
+  }
+
+  /** The legacy local-engine commit path — no network, instant. */
+  function _commitLocal(cand: CandidateMove) {
+    const { gameState, moveLog, ruleset, record, players, gameLog } = get();
+    const { next, played } = applyMove(
+      gameState,
+      cand.origin,
+      cand.destination,
+      cand.promotion,
+    );
+
+    const over = ruleset.gameOver(next);
+    let nextGameLog = gameLog;
+    if (over !== null) {
+      const loserSeat = next.turn === Color.WHITE ? "white" : "black";
+      const entry: LoggedGame = {
+        id: newGameLogId(),
+        at: new Date().toISOString(),
+        white: players.white,
+        black: players.black,
+        result: over,
+        winner:
+          over === "checkmate"
+            ? loserSeat === "white" ? "black" : "white"
+            : null,
+        board: record.board.name,
+        plies: moveLog.length + 1,
+      };
+      nextGameLog = [entry, ...gameLog];
+      writeGameLog(nextGameLog);
+    }
+
+    set({
+      gameState: next,
+      moveLog: [...moveLog, played],
+      gameOver: over,
+      gameLog: nextGameLog,
+      selected: null,
+      legalDests: new Map(),
+    });
   }
 });

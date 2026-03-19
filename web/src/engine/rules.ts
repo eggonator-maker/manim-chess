@@ -1,28 +1,31 @@
 /**
  * Piece movement rules that work on any BoardTopology.
- * Port of manim_chess/rules.py.
+ * Port of chess_engine/rules.py.
  *
  * The trick that keeps this small: every rule is expressed in terms of
  * `topology.step()` and `topology.ray()`, so wrapping (or the lack of
  * it) is handled entirely by the topology object.
  *
- * MVP scope: the six standard piece generators are HARDCODED (a switch
- * on `piece.typeId`).  The expressive JSON-driven generator that
- * interprets `PieceDefinition.movement[]` is a v2 task — the schema is
- * designed for it, but this file doesn't read it yet.  Unknown
- * pieceTypeIds get an empty move list (they stay put).
+ * Move generation is driven by `PieceDefinition.movement[]` — a list of
+ * MovementAtoms describing slide/leap primitives.  The same atom shape
+ * the Python engine reads, so a custom piece defined in the ruleset
+ * editor previews correctly here AND validates correctly on the server.
+ * Unknown piece-type IDs (piece on the board but missing from the
+ * catalog) yield no moves — safe fallback, the server will reject any
+ * move the client guesses at.
  *
- * `RuleSet` *does* read `PieceDefinition` for the `isRoyal` flag, so
- * check/mate works even with a non-standard royal piece.
+ * Not implemented (parity with the Python engine's own gaps):
+ *   - custom conditions (`if: { type: "custom", id }`) — fail closed
+ *   - captureResolution (displace / ranged) — all captures replace
+ *   - compound atoms chaining atoms within one turn
  */
 
-import type { PieceDefinition } from "../schemas";
+import type { MovementAtom, PieceDefinition } from "../schemas";
 import { applyMove, pieceAt, undoMove, type GameState } from "./state";
 import {
   Color,
   otherColor,
   STD_PIECES,
-  sqKey,
   type CandidateMove,
   type Piece,
   type PieceTypeId,
@@ -30,34 +33,23 @@ import {
 } from "./types";
 
 // ---------------------------------------------------------------------------
-//  Direction tables — straight from rules.py
+//  Helpers
 // ---------------------------------------------------------------------------
 
 type Delta = readonly [number, number];
 
-const ORTHO: Delta[] = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-];
-const DIAG: Delta[] = [
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-];
-const KNIGHT: Delta[] = [
-  [1, 2],
-  [2, 1],
-  [2, -1],
-  [1, -2],
-  [-1, -2],
-  [-2, -1],
-  [-2, 1],
-  [-1, 2],
-];
-const KING: Delta[] = [...ORTHO, ...DIAG];
+/** Rotate an atom vector by a piece's facing.  Identity for the
+ *  canonical white facing (0, +1); 180° flip for black's (0, −1).
+ *  The general form handles diagonal facings (e.g. a Möbius pawn
+ *  that wrapped once) via a 2D rotation where `facing` is the
+ *  image of the (0, +1) unit vector. */
+function orient(vec: Delta, facing: Delta): Delta {
+  const [df, dr] = vec;
+  const [fx, fy] = facing;
+  // (0,1) → (0,1):  df·1 + dr·0, −df·0 + dr·1  = (df, dr)        ✓ identity
+  // (0,-1) → flip:  df·(−1)+dr·0, −df·0+dr·(−1) = (−df, −dr)     ✓ 180°
+  return [df * fy + dr * fx, -df * fx + dr * fy] as const;
+}
 
 // ---------------------------------------------------------------------------
 //  RuleSet
@@ -73,6 +65,7 @@ export interface RuleSetOptions {
 }
 
 export class RuleSet {
+  private readonly pieceDefs: Map<PieceTypeId, PieceDefinition>;
   private readonly rangeOverrides: Record<PieceTypeId, number>;
   private readonly disabled: Set<PieceTypeId>;
   /** pieceTypeId → isRoyal.  Populated from the piece catalog so we
@@ -80,13 +73,14 @@ export class RuleSet {
   private readonly royalIds: Set<PieceTypeId>;
 
   constructor(pieceCatalog: PieceDefinition[], opts: RuleSetOptions = {}) {
+    this.pieceDefs = new Map(pieceCatalog.map((p) => [p.id, p]));
     this.rangeOverrides = opts.sliderRangeOverrides ?? {};
     this.disabled = opts.disabledPieces ?? new Set();
     this.royalIds = new Set(
       pieceCatalog.filter((p) => p.isRoyal).map((p) => p.id),
     );
     // Fallback: if nobody's royal, treat K as royal so vanilla games
-    // without an explicit piece catalog still work.
+    // constructed without an explicit catalog still work.
     if (this.royalIds.size === 0) this.royalIds.add(STD_PIECES.KING);
   }
 
@@ -149,10 +143,6 @@ export class RuleSet {
    *                       the other colour → defending king always
    *                       has a flight square.
    *
-   * Deliberately NOT claimed dead (helpmates exist, FIDE agrees):
-   *   K+N vs K+N, K+N+N vs K, K+B vs K+B on opposite colours,
-   *   K+B vs K+N.
-   *
    * The bishop case has a topology wrinkle.  On a flat board a
    * bishop's (f+r) parity is invariant — each (±1,±1) step changes
    * f+r by 0 or ±2.  But on a periodic axis, WRAPPING adds the
@@ -162,9 +152,10 @@ export class RuleSet {
    * reach both colours — so same-colour bishops aren't a dead
    * position there.
    *
-   * Anything not explicitly K/B/N is treated as mating material —
-   * conservative, and the right answer for pawns/rooks/queens and
-   * any fairy piece we haven't taught this check about.
+   * This check is hardcoded to standard N / B piece IDs — a fairy
+   * piece whose atoms happen to be knight-equivalent won't trip it.
+   * That's fine: it's a conservative draw shortcut, not a rules
+   * requirement, and the server is authoritative anyway.
    */
   private _insufficientMaterial(state: GameState): boolean {
     let knights = 0;
@@ -188,15 +179,11 @@ export class RuleSet {
     // K vs K.
     if (knights === 0 && bishopParities.length === 0) return true;
 
-    // K+N vs K (the lone knight on either side — we don't track
-    // ownership because it doesn't matter: one knight total can't
-    // mate regardless of who holds it).
+    // K+N vs K.
     if (knights === 1 && bishopParities.length === 0) return true;
 
-    // All-bishops-same-colour.  Only valid if the topology actually
-    // PRESERVES bishop colour — i.e., every periodic axis has an
-    // even period.  (Non-periodic axes trivially preserve parity
-    // because the bishop can't wrap them at all.)
+    // All-bishops-same-colour — only valid if every periodic axis
+    // has an even period (otherwise wrapping breaks colour-locking).
     if (knights === 0 && bishopParities.length > 0) {
       const topo = state.topology;
       const colourLocked =
@@ -212,7 +199,7 @@ export class RuleSet {
   }
 
   // ===================================================================
-  //  Pseudo-legal generation (mechanically-reachable, no check filter)
+  //  Pseudo-legal generation — driven by PieceDefinition.movement[]
   // ===================================================================
 
   private *_pseudoFrom(
@@ -221,29 +208,26 @@ export class RuleSet {
     piece: Piece,
   ): Generator<CandidateMove> {
     if (this.disabled.has(piece.typeId)) return;
-    switch (piece.typeId) {
-      case STD_PIECES.PAWN:
-        yield* this._genPawn(state, sq, piece);
-        break;
-      case STD_PIECES.KNIGHT:
-        yield* this._hop(state, sq, piece, KNIGHT);
-        break;
-      case STD_PIECES.BISHOP:
-        yield* this._slide(state, sq, piece, DIAG);
-        break;
-      case STD_PIECES.ROOK:
-        yield* this._slide(state, sq, piece, ORTHO);
-        break;
-      case STD_PIECES.QUEEN:
-        yield* this._slide(state, sq, piece, [...ORTHO, ...DIAG]);
-        break;
-      case STD_PIECES.KING:
-        yield* this._hop(state, sq, piece, KING);
-        break;
-      default:
-        // Unknown piece type — no generated moves.  The JSON-driven
-        // interpreter for PieceDefinition.movement[] goes here in v2.
-        return;
+    const pdef = this.pieceDefs.get(piece.typeId);
+    if (pdef === undefined) return; // unknown piece — no moves
+
+    const oriented = pdef.orientation === "forward";
+
+    // Precompute promotion target rank + options (null if this piece
+    // doesn't promote).
+    const [promoRank, promoOpts] = this._promotionRank(state, piece, pdef);
+
+    for (const atom of pdef.movement) {
+      for (const raw of this._genAtom(state, sq, piece, atom, oriented)) {
+        if (promoOpts !== null && raw.destination[1] === promoRank) {
+          // Promotion fan-out: one candidate per option.
+          for (const opt of promoOpts) {
+            yield { ...raw, promotion: opt };
+          }
+        } else {
+          yield raw;
+        }
+      }
     }
   }
 
@@ -251,10 +235,8 @@ export class RuleSet {
     state: GameState,
     color: Color,
   ): Generator<CandidateMove> {
-    // Snapshot the roster before iterating — callers (the legality
-    // filter) mutate via applyMove/undoMove between yields.  Since
-    // our state is immutable this is less critical than in the Python
-    // version, but it's still the correct pattern.
+    // Snapshot before iterating — state is immutable so this is
+    // belt-and-braces, but matches the Python pattern.
     const roster: Array<[Square, Piece]> = [];
     for (const [key, p] of state.pieces) {
       if (p.color === color) {
@@ -265,6 +247,159 @@ export class RuleSet {
     for (const [sq, piece] of roster) {
       yield* this._pseudoFrom(state, sq, piece);
     }
+  }
+
+  // -------------------------------------------------------------------
+  //  Single-atom interpreter
+  // -------------------------------------------------------------------
+
+  private *_genAtom(
+    state: GameState,
+    sq: Square,
+    piece: Piece,
+    atom: MovementAtom,
+    oriented: boolean,
+  ): Generator<CandidateMove> {
+    // --- condition gate ----------------------------------------------
+    const cond = atom.if;
+    if (cond !== undefined) {
+      switch (cond.type) {
+        case "initialPosition":
+          if (piece.hasMoved) return;
+          break;
+        case "rank":
+          if (sq[1] !== cond.value) return;
+          break;
+        case "custom":
+        default:
+          // Fail closed — this code doesn't know that condition, so
+          // the atom is never active.  Server still has final say.
+          return;
+      }
+    }
+
+    // --- orient vectors ---------------------------------------------
+    // For "forward" pieces (pawns), atom vectors are written in the
+    // piece's own frame where (0, +1) means "forward".  Rotate them
+    // into board coords via the piece's facing vector.
+    const face = piece.facing;
+    const vecs: Delta[] = oriented
+      ? atom.vectors.map((v) => orient(v, face))
+      : atom.vectors;
+
+    // --- requiresEmpty gate -----------------------------------------
+    // Same orientation treatment.  All listed offsets must land
+    // on-board AND be empty or the whole atom is suppressed.
+    if (atom.requiresEmpty !== undefined) {
+      const req: Delta[] = oriented
+        ? atom.requiresEmpty.map((v) => orient(v, face))
+        : atom.requiresEmpty;
+      for (const [df, dr] of req) {
+        const chk = state.topology.step(sq, df, dr);
+        if (chk === null || pieceAt(state, chk) !== null) return;
+      }
+    }
+
+    // --- dispatch ----------------------------------------------------
+    const canMove = atom.can.includes("move");
+    const canCapture = atom.can.includes("capture");
+    if (atom.kind === "slide") {
+      yield* this._slide(
+        state, sq, piece, vecs, atom.range ?? null, canMove, canCapture,
+      );
+    } else {
+      yield* this._leap(state, sq, piece, vecs, canMove, canCapture);
+    }
+  }
+
+  /** Slide along each direction: walk the ray, emit quiet moves until
+   *  a blocker, emit a capture if the blocker is enemy.  Respects
+   *  both the atom's own `range` and any board-level override for
+   *  this piece type (override wins — that's how "short-range queen
+   *  on a small board" works). */
+  private *_slide(
+    state: GameState,
+    sq: Square,
+    piece: Piece,
+    vecs: Delta[],
+    atomRange: number | null,
+    canMove: boolean,
+    canCapture: boolean,
+  ): Generator<CandidateMove> {
+    const topo = state.topology;
+    // Board override beats atom's own range.
+    const over = this.rangeOverrides[piece.typeId];
+    const limit = over !== undefined ? over : atomRange;
+    for (const [df, dr] of vecs) {
+      for (const dst of topo.ray(sq, df, dr, limit)) {
+        const occ = pieceAt(state, dst);
+        if (occ === null) {
+          if (canMove) {
+            yield { origin: sq, destination: dst, piece, capture: null, promotion: null };
+          }
+          // quiet square — ray continues regardless of canMove
+        } else {
+          if (occ.color !== piece.color && canCapture) {
+            yield { origin: sq, destination: dst, piece, capture: occ, promotion: null };
+          }
+          break; // blocked — ray stops
+        }
+      }
+    }
+  }
+
+  /** Fixed-offset jump (knight, king, fairy leapers). */
+  private *_leap(
+    state: GameState,
+    sq: Square,
+    piece: Piece,
+    vecs: Delta[],
+    canMove: boolean,
+    canCapture: boolean,
+  ): Generator<CandidateMove> {
+    const topo = state.topology;
+    for (const [df, dr] of vecs) {
+      const dst = topo.step(sq, df, dr);
+      if (dst === null) continue;
+      const occ = pieceAt(state, dst);
+      if (occ === null) {
+        if (canMove) {
+          yield { origin: sq, destination: dst, piece, capture: null, promotion: null };
+        }
+      } else if (occ.color !== piece.color && canCapture) {
+        yield { origin: sq, destination: dst, piece, capture: occ, promotion: null };
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------
+  //  Promotion
+  // -------------------------------------------------------------------
+
+  /** Resolve a piece's promotion rank.  Returns `[rank, options]`, or
+   *  `[null, null]` if this piece never promotes in this position.
+   *
+   *  `rank: "last"` means "the last rank in the facing direction" —
+   *  which doesn't exist on a periodic rank axis (torus), so pawns on
+   *  a torus don't promote. */
+  private _promotionRank(
+    state: GameState,
+    piece: Piece,
+    pdef: PieceDefinition,
+  ): [number | null, PieceTypeId[] | null] {
+    const promo = pdef.promotion;
+    if (promo === undefined) return [null, null];
+
+    if (promo.rank === "last") {
+      if (state.topology.periodic[1]) return [null, null]; // no rank boundary
+      const fy = piece.facing[1];
+      if (fy > 0) return [state.topology.nr - 1, promo.options];
+      if (fy < 0) return [0, promo.options];
+      return [null, null]; // facing sideways — can't reach a "last" rank
+    }
+
+    // Numeric rank — absolute, not faced.
+    return [promo.rank, promo.options];
   }
 
   // ===================================================================
@@ -290,192 +425,14 @@ export class RuleSet {
     return false;
   }
 
-  /** Would playing `c` leave the mover's own king in check?
-   *  Play → probe → undo.  Because state is immutable here (unlike the
-   *  Python version) this is actually just "play → probe" — we throw
-   *  the probe state away. */
+  /** Would playing `c` leave the mover's own king in check?  State is
+   *  immutable so this is just "play → probe → discard". */
   private _leavesInCheck(state: GameState, c: CandidateMove): boolean {
     const mover = c.piece.color;
     const { next } = applyMove(state, c.origin, c.destination, c.promotion);
     const king = this._findRoyal(next, mover);
     if (king === null) return false; // no king → can't be in check
     return this._attacks(next, otherColor(mover), king);
-  }
-
-  // ===================================================================
-  //  Movement helpers — the two primitives everything is built from
-  // ===================================================================
-
-  /** Yield sliding moves along each direction: walk the ray, stop at
-   *  the first blocker, capture if enemy. */
-  private *_slide(
-    state: GameState,
-    sq: Square,
-    piece: Piece,
-    directions: Delta[],
-  ): Generator<CandidateMove> {
-    const topo = state.topology;
-    const limit = this.rangeOverrides[piece.typeId] ?? null;
-    for (const [df, dr] of directions) {
-      for (const dst of topo.ray(sq, df, dr, limit)) {
-        const occ = pieceAt(state, dst);
-        if (occ === null) {
-          yield {
-            origin: sq,
-            destination: dst,
-            piece,
-            capture: null,
-            promotion: null,
-          };
-        } else {
-          if (occ.color !== piece.color) {
-            yield {
-              origin: sq,
-              destination: dst,
-              piece,
-              capture: occ,
-              promotion: null,
-            };
-          }
-          break;
-        }
-      }
-    }
-  }
-
-  /** Yield fixed-offset hops (knight, king). */
-  private *_hop(
-    state: GameState,
-    sq: Square,
-    piece: Piece,
-    deltas: Delta[],
-  ): Generator<CandidateMove> {
-    const topo = state.topology;
-    for (const [df, dr] of deltas) {
-      const dst = topo.step(sq, df, dr);
-      if (dst === null) continue;
-      const occ = pieceAt(state, dst);
-      if (occ === null) {
-        yield {
-          origin: sq,
-          destination: dst,
-          piece,
-          capture: null,
-          promotion: null,
-        };
-      } else if (occ.color !== piece.color) {
-        yield {
-          origin: sq,
-          destination: dst,
-          piece,
-          capture: occ,
-          promotion: null,
-        };
-      }
-    }
-  }
-
-  // ===================================================================
-  //  Pawn — the one asymmetric piece
-  // ===================================================================
-
-  /**
-   * Pawns are the only directional piece.  "Forward" is the piece's
-   * `facing` vector — which defaults to (0, +1) for white and (0, −1)
-   * for black but can be overridden per-piece in the position JSON
-   * (needed on a Möbius strip where a pawn that wraps once comes back
-   * facing the other way).
-   *
-   * Promotion fires on the "last rank in the forward direction" —
-   * which is a no-op on a torus (no rank boundary), exactly matching
-   * the Python behaviour.
-   */
-  private *_genPawn(
-    state: GameState,
-    sq: Square,
-    piece: Piece,
-  ): Generator<CandidateMove> {
-    const topo = state.topology;
-    const [fdf, fdr] = piece.facing; // forward vector in board coords
-
-    // Promotion rank: last rank in the facing direction, but only on
-    // a non-periodic rank axis.  We resolve "last" by looking at the
-    // rank component of the facing vector — (0, +1) → rank nr-1,
-    // (0, -1) → rank 0.  This is the height axis regardless of board
-    // width; on a 6×12 board a white pawn promotes on rank 11.
-    const promoRank = !topo.periodic[1]
-      ? fdr > 0
-        ? topo.nr - 1
-        : fdr < 0
-          ? 0
-          : -1 // facing sideways → never promotes
-      : -1; // periodic rank axis → never promotes
-
-    const maybePromote = function* (
-      dst: Square,
-      cap: Piece | null,
-    ): Generator<CandidateMove> {
-      if (dst[1] === promoRank) {
-        for (const pt of [
-          STD_PIECES.QUEEN,
-          STD_PIECES.ROOK,
-          STD_PIECES.BISHOP,
-          STD_PIECES.KNIGHT,
-        ]) {
-          yield {
-            origin: sq,
-            destination: dst,
-            piece,
-            capture: cap,
-            promotion: pt,
-          };
-        }
-      } else {
-        yield {
-          origin: sq,
-          destination: dst,
-          piece,
-          capture: cap,
-          promotion: null,
-        };
-      }
-    };
-
-    // --- single push (move-only) ------------------------------------
-    const one = topo.step(sq, fdf, fdr);
-    if (one !== null && pieceAt(state, one) === null) {
-      yield* maybePromote(one, null);
-
-      // --- double push (move-only, gated on !hasMoved, path clear) --
-      if (!piece.hasMoved) {
-        const two = topo.step(one, fdf, fdr);
-        if (two !== null && pieceAt(state, two) === null) {
-          yield {
-            origin: sq,
-            destination: two,
-            piece,
-            capture: null,
-            promotion: null,
-          };
-        }
-      }
-    }
-
-    // --- diagonal captures (capture-only) ---------------------------
-    // "Diagonal" in the pawn's local frame means ±1 on the file axis
-    // relative to forward.  For the standard facings ((0,±1)) the file
-    // axis IS the board file axis, so the local right vector is
-    // trivially (±1, 0) and the diagonals are (±1, facing_rank).
-    // Exotic diagonal-facing pawns would need a proper 2D rotation
-    // here — v2.
-    for (const sideStep of [-1, 1]) {
-      const capSq = topo.step(sq, sideStep, fdr);
-      if (capSq === null) continue;
-      const tgt = pieceAt(state, capSq);
-      if (tgt !== null && tgt.color !== piece.color) {
-        yield* maybePromote(capSq, tgt);
-      }
-    }
   }
 }
 

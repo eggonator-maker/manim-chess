@@ -58,6 +58,10 @@ export interface PieceDefinition {
   glyphs: { white: string; black: string };
   orientation: "none" | "forward";
   isRoyal: boolean;
+  /** Material value for evaluation / bot weighting.  Default
+   *  heuristic on the server: 6 for custom pieces, standard table
+   *  (P=1 N=B=3 R=5 Q=9) for the classical six. */
+  value?: number;
   movement: MovementAtom[];
   captureResolution?: CaptureResolution;
   protection?: Protection;
