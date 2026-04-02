@@ -1,0 +1,593 @@
+/*
+ * Global stylesheet.  Flat — no preprocessor, no CSS modules.  Class
+ * names are namespaced by component (`.tray-*`, `.hud-*`, `.editor-*`)
+ * so collisions are a non-issue at this scale.
+ *
+ * Colour values here should match theme.ts.  That's a duplication,
+ * but the alternative (CSS custom properties set from JS at boot)
+ * is more machinery than the problem warrants.  If the palette grows
+ * past a dozen values, revisit.
+ */
+
+/* --- reset-lite -------------------------------------------------------- */
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  color: #2a2a2a;         /* theme.text */
+  background: #f5f3f0;    /* theme.bg */
+}
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  background: #ffffff;           /* theme.button */
+  border: 1px solid #c9c4bc;     /* theme.buttonBorder */
+  border-radius: 4px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #f0ede8; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+input[type="text"],
+input[type="number"],
+select {
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid #c9c4bc;
+  border-radius: 4px;
+}
+
+h1, h2, h3, h4 { margin: 0.5em 0; font-weight: 600; }
+
+a { color: #2e6bd6; }
+
+/* --- play page layout -------------------------------------------------- */
+
+.play-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.play-main {
+  flex: 1;
+  display: flex;
+  gap: 20px;
+  padding: 16px;
+  overflow: auto;
+}
+
+.play-center {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.play-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 200px;
+}
+
+/* --- board ------------------------------------------------------------- */
+
+.board-wrap {
+  display: inline-block;
+  background: #ffffff;
+  padding: 8px;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+}
+
+/* Conflict pulse — GhostPiece's "here's what's stopping you" stroke.
+ * Opacity animation rather than scale so the SVG stroke stays crisp. */
+@keyframes conflict-pulse {
+  0%   { opacity: 1; }
+  50%  { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+.conflict-pulse {
+  animation: conflict-pulse 1s ease-in-out infinite;
+}
+
+/* --- tray -------------------------------------------------------------- */
+
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  max-width: 680px;  /* ~11 tiles wide at 60px; wraps the 21-piece set into 2 rows */
+}
+
+.tray-empty {
+  padding: 16px;
+  color: #7a7a7a;
+  font-style: italic;
+}
+
+.tray-piece {
+  padding: 2px;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  /* Override the global button border — tray pieces are borderless
+     until selected. */
+}
+.tray-piece:hover { background: #f0ede8; }
+.tray-piece-selected {
+  border-color: #2e6bd6;   /* theme.accent */
+  background: #e8eff9;
+}
+
+/* --- HUD --------------------------------------------------------------- */
+
+.hud {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #d8d4cd;
+}
+
+.hud-turn { flex: 1; }
+
+.hud-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 16px;
+  background: #f5f3f0;
+  font-weight: 600;
+}
+.hud-chip-over { background: #e6e0d8; color: #7a7a7a; }
+
+.hud-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.hud-actions,
+.hud-menu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: #fdf2f2;
+  border: 1px solid #e5b8b8;
+  border-radius: 4px;
+}
+.hud-confirm em { color: #d63030; font-style: normal; font-weight: 600; }
+
+.hud-link {
+  padding: 6px 12px;
+  text-decoration: none;
+  border: 1px solid #c9c4bc;
+  border-radius: 4px;
+  color: #2a2a2a;
+}
+.hud-link:hover { background: #f0ede8; }
+
+/* --- score panel ------------------------------------------------------- */
+
+.score-panel {
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.score-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.score-row-winner { font-weight: 700; }
+.score-row-out { opacity: 0.5; }
+
+.score-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.score-name { display: flex; align-items: center; gap: 4px; }
+.score-crown { color: #e6c027; }
+.score-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #e6e0d8;
+  color: #7a7a7a;
+  text-transform: uppercase;
+}
+
+.score-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+
+.score-sub {
+  font-size: 11px;
+  text-align: right;
+  min-width: 44px;
+}
+
+/* --- move log ---------------------------------------------------------- */
+
+.move-log {
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.move-log-toggle {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  font-weight: 600;
+  padding: 4px;
+}
+.move-log-toggle:hover { background: #f0ede8; }
+
+.move-log-list {
+  list-style: none;
+  margin: 8px 0 0 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.move-log-place,
+.move-log-pass {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+}
+.move-log-pass { font-size: 11px; }
+.move-log-empty { padding: 4px; color: #7a7a7a; font-style: italic; }
+
+.move-log-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.move-log-coord {
+  margin-left: auto;
+  color: #7a7a7a;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- orientation controls ---------------------------------------------- */
+
+.orient-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+}
+
+.orient-controls button {
+  width: 36px;
+  height: 36px;
+  font-size: 18px;
+  padding: 0;
+}
+
+.orient-hint {
+  color: #7a7a7a;
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+/* --- variant list page ------------------------------------------------- */
+
+.variant-list-page,
+.editor-page {
+  padding: 16px 24px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 16px;
+}
+
+.variant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.variant-card {
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.variant-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.variant-swatches { display: flex; gap: 3px; }
+.variant-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.variant-card-meta {
+  font-size: 12px;
+  color: #7a7a7a;
+}
+
+.variant-card-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.variant-empty {
+  color: #7a7a7a;
+  padding: 12px;
+}
+
+/* --- variant editor ---------------------------------------------------- */
+
+.editor-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 24px;
+  align-items: start;
+}
+
+.editor-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.editor-section {
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  padding: 12px;
+}
+.editor-section > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+  user-select: none;
+}
+
+.editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.editor-row label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.editor-row input[type="number"] { width: 64px; }
+
+.editor-title {
+  width: 100%;
+  font-size: 16px;
+  font-weight: 600;
+  padding: 8px 12px;
+}
+
+.editor-hint {
+  font-size: 12px;
+  color: #7a7a7a;
+  margin: 4px 0;
+}
+
+.editor-warn {
+  font-size: 12px;
+  color: #d63030;
+  margin: 4px 0;
+}
+
+.editor-errors {
+  list-style: none;
+  padding: 8px 12px;
+  margin: 8px 0;
+  background: #fdf2f2;
+  border: 1px solid #e5b8b8;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.editor-errors li { margin: 2px 0; }
+
+.editor-footer {
+  padding-top: 12px;
+}
+
+.editor-preview {
+  position: sticky;
+  top: 16px;
+  background: #ffffff;
+  border: 1px solid #d8d4cd;
+  border-radius: 6px;
+  padding: 12px;
+}
+
+/* Piece checklist — tick/untick standard pieces. */
+.piece-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 4px;
+  margin: 8px 0;
+}
+.piece-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.piece-check:hover { background: #f0ede8; }
+.piece-check-on { background: #e8eff9; }
+.piece-check input { margin: 0; }
+
+.piece-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+}
+.piece-custom-row button { padding: 2px 8px; }
+
+.piece-drawer {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px dashed #c9c4bc;
+  border-radius: 4px;
+}
+
+/* Anchor picker buttons. */
+.anchor-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.anchor-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-start;
+  text-align: left;
+}
+.anchor-btn-picking {
+  border-color: #2e6bd6;
+  background: #e8eff9;
+}
+.anchor-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.anchor-coord { color: #7a7a7a; font-variant-numeric: tabular-nums; }
+.anchor-coord-bad { color: #d63030; }
+
+/* Rotation grid — the "who plays which colour when" chips. */
+.rotation-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0;
+}
+.rotation-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100px;
+  font-size: 12px;
+}
+.rotation-chip {
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #e8eff9;
+  border-color: #2e6bd6;
+}
+.rotation-add,
+.rotation-del {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 14px;
+  border-radius: 12px;
+}
+
+/* Turn-preview strip — first N resolved turns. */
+.turn-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+}
+.turn-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: #f5f3f0;
+  font-size: 11px;
+}
+.turn-preview-chip::after { content: "→"; margin-left: 4px; color: #c9c4bc; }
+.turn-preview-chip:last-child::after { content: none; }
+.turn-preview-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* Rules rows. */
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+.rule-row label { display: flex; align-items: center; gap: 4px; }
+.rule-row button { padding: 2px 8px; }

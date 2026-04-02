@@ -1,0 +1,58 @@
+# Blocks dev compose — frontend-only.
+#
+#   docker compose -f docker-compose.blocks.yml up --build   # first run / lockfile changes
+#   docker compose -f docker-compose.blocks.yml up           # subsequent
+#   docker compose -f docker-compose.blocks.yml down -v      # nuke node_modules volume
+#
+# Separate file from docker-compose.yml (the chess stack) rather than a
+# profile in the same file, because blocks has no backend: no redis, no
+# api, no worker, no sqlite volume.  Merging into the chess compose
+# would drag depends_on noise into a one-service stack.
+#
+# Project name + explicit container_name both carry `model-a` so this
+# compose can't collide with another checkout (model_b etc.) running
+# the same ports/images.  Default compose naming derives from the
+# directory, which here would just be `model_a` — not specific enough.
+#
+# ---------------------------------------------------------------------------
+#  The node_modules mask — same story as the chess web service
+# ---------------------------------------------------------------------------
+# Bind-mounting ./blocks → /app gets you hot reload, but it drags the
+# host's darwin-native node_modules in with it.  The named volume on
+# /app/node_modules layers over that and holds the linux build from
+# `npm ci`.  Named (not anonymous) so `down -v` reliably kills it —
+# anonymous volumes on masked paths can leak.
+#
+# After adding a new dep:
+#   1.  npm install <pkg>   (on host, updates lockfile)
+#   2.  docker compose -f docker-compose.blocks.yml down -v
+#   3.  docker compose -f docker-compose.blocks.yml up --build
+# ---------------------------------------------------------------------------
+
+name: blocks-model-a
+
+services:
+  web:
+    container_name: blocks-model-a-web
+    image: blocks-model-a-web:dev
+    build:
+      context: ./blocks
+      target: dev
+    ports:
+      # chess web is 5442; blocks is 5477 everywhere (vite config,
+      # Dockerfile EXPOSE, here).  Both stacks can run side-by-side.
+      - "5477:5477"
+    volumes:
+      - ./blocks:/app:delegated
+      - blocks_model_a_node_modules:/app/node_modules
+    environment:
+      # Redundant with Dockerfile ENV — kept explicit so anyone
+      # reading compose alone sees the knob that flips Vite to
+      # 0.0.0.0 + polling watch.
+      IN_DOCKER: "1"
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 5s
+
+volumes:
+  blocks_model_a_node_modules:

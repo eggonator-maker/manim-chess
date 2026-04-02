@@ -1,0 +1,28 @@
+# Host's node_modules has darwin-native binaries (esbuild et al.) —
+# won't exec in alpine-linux.  Must be excluded.
+node_modules
+
+# Build output — would leak stale assets into any future prod stage.
+dist
+
+# Incremental tsc cache.  Keyed to host state; churns the COPY layer
+# on every typecheck.
+*.tsbuildinfo
+
+# Repo machinery.
+.git
+.gitignore
+.dockerignore
+Dockerfile
+
+# Smoke-test script — uses tsx which isn't installed in the image.
+# Excluded for layer-cache stability: editing the smoke test shouldn't
+# invalidate the deps layer.
+scratch.ts
+
+# Vite's on-disk dev cache.
+.vite
+
+# OS / editor droppings.
+.DS_Store
+*.swp
